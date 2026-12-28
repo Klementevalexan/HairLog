@@ -1,5 +1,6 @@
 package ru.klementev.hairlog.ui
 
+import ru.klementev.hairlog.data.AppSettings
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -75,21 +76,82 @@ fun whenText(millis: Long): String {
     }
 }
 
-/** Тот же момент, но сдвинутый на ближайший вторник в 19:30. */
-fun nearestTuesday1930(millis: Long): Long {
+fun formatClock(hour: Int, minute: Int): String =
+    String.format(Locale.US, "%02d:%02d", hour, minute)
+
+fun weekdayShort(weekday: Int): String = when (weekday) {
+    Calendar.MONDAY -> "Пн"
+    Calendar.TUESDAY -> "Вт"
+    Calendar.WEDNESDAY -> "Ср"
+    Calendar.THURSDAY -> "Чт"
+    Calendar.FRIDAY -> "Пт"
+    Calendar.SATURDAY -> "Сб"
+    else -> "Вс"
+}
+
+fun weekdayName(weekday: Int): String = when (weekday) {
+    Calendar.MONDAY -> "понедельник"
+    Calendar.TUESDAY -> "вторник"
+    Calendar.WEDNESDAY -> "среда"
+    Calendar.THURSDAY -> "четверг"
+    Calendar.FRIDAY -> "пятница"
+    Calendar.SATURDAY -> "суббота"
+    else -> "воскресенье"
+}
+
+fun weekdayDative(weekday: Int): String = when (weekday) {
+    Calendar.MONDAY -> "понедельникам"
+    Calendar.TUESDAY -> "вторникам"
+    Calendar.WEDNESDAY -> "средам"
+    Calendar.THURSDAY -> "четвергам"
+    Calendar.FRIDAY -> "пятницам"
+    Calendar.SATURDAY -> "субботам"
+    else -> "воскресеньям"
+}
+
+fun periodPhrase(days: Int): String = when (days) {
+    7 -> "раз в неделю"
+    14 -> "раз в две недели"
+    21 -> "раз в три недели"
+    28 -> "раз в четыре недели"
+    else -> "раз в ${formatDays(days)}"
+}
+
+/** Фраза для настройки напоминания: «час», «30 минут», «2 часа», «день». */
+fun leadText(minutes: Int): String = when (minutes) {
+    15 -> "15 минут"
+    30 -> "30 минут"
+    60 -> "час"
+    120 -> "2 часа"
+    1440 -> "день"
+    else -> "$minutes ${minutesWord(minutes)}"
+}
+
+private fun minutesWord(minutes: Int): String {
+    val lastTwo = minutes % 100
+    val last = minutes % 10
+    return when {
+        lastTwo in 11..14 -> "минут"
+        last == 1 -> "минуту"
+        last in 2..4 -> "минуты"
+        else -> "минут"
+    }
+}
+
+/** Ближайший момент с выбранным днём недели и временем (может быть чуть в прошлом). */
+fun nearestOnSchedule(millis: Long, settings: AppSettings): Long {
     val calendar = calendarOf(millis)
-    calendar.set(Calendar.HOUR_OF_DAY, 19)
-    calendar.set(Calendar.MINUTE, 30)
+    calendar.set(Calendar.HOUR_OF_DAY, settings.hour)
+    calendar.set(Calendar.MINUTE, settings.minute)
     calendar.set(Calendar.SECOND, 0)
     calendar.set(Calendar.MILLISECOND, 0)
-    val shift = (Calendar.TUESDAY - calendar.get(Calendar.DAY_OF_WEEK) + 7) % 7
+    val shift = (settings.weekday - calendar.get(Calendar.DAY_OF_WEEK) + 7) % 7
     calendar.add(Calendar.DAY_OF_YEAR, if (shift > 3) shift - 7 else shift)
     return calendar.timeInMillis
 }
 
-fun nextTuesday1930(): Long {
-    val now = System.currentTimeMillis()
-    var next = nearestTuesday1930(now)
+fun nextOnSchedule(now: Long, settings: AppSettings): Long {
+    var next = nearestOnSchedule(now, settings)
     while (next <= now) {
         val calendar = calendarOf(next)
         calendar.add(Calendar.DAY_OF_YEAR, 7)
@@ -98,8 +160,9 @@ fun nextTuesday1930(): Long {
     return next
 }
 
-/** Ожидаемый следующий поход: последний плюс две недели, по вторникам в 19:30. */
-fun predictedNextVisit(lastVisitMillis: Long?): Long {
-    val base = lastVisitMillis?.plus(14 * DAY_MILLIS) ?: return nextTuesday1930()
-    return nearestTuesday1930(base)
+/** Ожидаемый следующий поход: последний плюс период из настроек, ближайший день недели и время. */
+fun predictedNextVisit(lastVisitMillis: Long?, settings: AppSettings): Long {
+    val base = lastVisitMillis?.plus(settings.periodDays * DAY_MILLIS)
+        ?: return nextOnSchedule(System.currentTimeMillis(), settings)
+    return nearestOnSchedule(base, settings)
 }

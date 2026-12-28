@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import ru.klementev.hairlog.data.AppSettings
 import ru.klementev.hairlog.data.Visit
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -35,7 +36,7 @@ private val RU = Locale("ru", "RU")
 private data class MonthTotal(val key: Int, val count: Int, val sum: Int)
 
 @Composable
-fun StatisticsScreen(visits: List<Visit>) {
+fun StatisticsScreen(visits: List<Visit>, settings: AppSettings, now: Long) {
     if (visits.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
@@ -47,13 +48,17 @@ fun StatisticsScreen(visits: List<Visit>) {
         return
     }
 
-    val total = visits.sumOf { it.total }
-    val year = Calendar.getInstance().get(Calendar.YEAR)
-    val thisYear = visits.filter { calendarOf(it.dateMillis).get(Calendar.YEAR) == year }
-    val average = total / visits.size
-    val averageInterval = averageIntervalDays(visits)
-    val last = visits.maxByOrNull { it.dateMillis }
-    val next = predictedNextVisit(last?.dateMillis)
+    val completed = visits.filter { it.dateMillis <= now }
+    val planned = visits.filter { it.dateMillis > now }.sortedBy { it.dateMillis }
+    val total = completed.sumOf { it.total }
+    val year = calendarOf(now).get(Calendar.YEAR)
+    val thisYear = completed.filter { calendarOf(it.dateMillis).get(Calendar.YEAR) == year }
+    val average = if (completed.isEmpty()) 0 else total / completed.size
+    val averageInterval = averageIntervalDays(completed)
+    val lastCompleted = completed.maxByOrNull { it.dateMillis }
+    val lastAny = visits.maxByOrNull { it.dateMillis }
+    val next = predictedNextVisit(lastAny?.dateMillis, settings)
+    val nearest = planned.firstOrNull()?.dateMillis ?: next
 
     Column(
         modifier = Modifier
@@ -62,29 +67,50 @@ fun StatisticsScreen(visits: List<Visit>) {
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        HeroCard(total = total, count = visits.size, average = average)
+        if (completed.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Состоявшихся походов пока нет", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Суммы и графики появятся после первого похода. Запланированная запись начнёт учитываться, когда наступит её время.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            HeroCard(total = total, count = completed.size, average = average)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MiniTile(
-                label = "В $year году",
-                value = pluralVisits(thisYear.size),
-                note = formatMoney(thisYear.sumOf { it.total }),
-                modifier = Modifier.weight(1f),
-                background = MaterialTheme.colorScheme.primaryContainer,
-                content = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-            MiniTile(
-                label = "В среднем раз в",
-                value = averageInterval?.let { formatDays(it) } ?: "пока мало",
-                note = "по вторникам, 19:30",
-                modifier = Modifier.weight(1f),
-                background = MaterialTheme.colorScheme.secondaryContainer,
-                content = MaterialTheme.colorScheme.onSecondaryContainer
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                MiniTile(
+                    label = "В $year году",
+                    value = pluralVisits(thisYear.size),
+                    note = formatMoney(thisYear.sumOf { it.total }),
+                    modifier = Modifier.weight(1f),
+                    background = MaterialTheme.colorScheme.primaryContainer,
+                    content = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                MiniTile(
+                    label = "В среднем раз в",
+                    value = averageInterval?.let { formatDays(it) } ?: "пока мало",
+                    note = "обычно по ${weekdayDative(settings.weekday)}, ${formatClock(settings.hour, settings.minute)}",
+                    modifier = Modifier.weight(1f),
+                    background = MaterialTheme.colorScheme.secondaryContainer,
+                    content = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+
+            MonthChart(monthlyTotals(completed))
+            CompanionsCard(completed)
         }
-
-        MonthChart(monthlyTotals(visits))
-        CompanionsCard(visits)
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -101,11 +127,17 @@ fun StatisticsScreen(visits: List<Visit>) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (last != null) {
-                    StatRow("Последний поход", formatDate(last.dateMillis))
+                if (lastCompleted != null) {
+                    StatRow("Последний поход", formatDate(lastCompleted.dateMillis))
+                }
+                if (planned.isNotEmpty()) {
+                    StatRow("Запланирован", formatDate(planned.first().dateMillis))
+                    if (planned.size > 1) {
+                        StatRow("Ещё в плане", pluralVisits(planned.size - 1))
+                    }
                 }
                 StatRow("Следующий прогноз", formatDate(next))
-                StatRow("Осталось", whenText(next))
+                StatRow("До ближайшего похода", whenText(nearest))
             }
         }
         Spacer(modifier = Modifier.height(4.dp))

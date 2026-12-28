@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.klementev.hairlog.data.AppSettings
 import ru.klementev.hairlog.data.HourWeather
 import ru.klementev.hairlog.data.Visit
 import java.text.SimpleDateFormat
@@ -59,21 +60,27 @@ private fun startOfDay(millis: Long): Long = calendarOf(millis).apply {
     set(Calendar.MILLISECOND, 0)
 }.timeInMillis
 
-/** Пары вторников в 19:30 с шагом две недели вокруг дня последнего похода. */
-private fun predictionsAround(lastVisitMillis: Long?, from: Long, to: Long): List<Long> {
+/** Даты по расписанию с шагом периода вокруг дня последнего похода. */
+private fun predictionsAround(
+    lastVisitMillis: Long?,
+    from: Long,
+    to: Long,
+    settings: AppSettings,
+    now: Long
+): List<Long> {
     val anchor: Long = if (lastVisitMillis != null) {
-        nearestTuesday1930(lastVisitMillis + 14 * DAY_MILLIS)
+        nearestOnSchedule(lastVisitMillis + settings.periodDays * DAY_MILLIS, settings)
     } else {
-        nextTuesday1930()
+        nextOnSchedule(now, settings)
     }
     var cursor = calendarOf(anchor)
     while (cursor.timeInMillis > from) {
-        cursor.add(Calendar.DAY_OF_YEAR, -14)
+        cursor.add(Calendar.DAY_OF_YEAR, -settings.periodDays)
     }
     val result = mutableListOf<Long>()
     while (cursor.timeInMillis <= to) {
         if (cursor.timeInMillis >= from) result.add(cursor.timeInMillis)
-        cursor.add(Calendar.DAY_OF_YEAR, 14)
+        cursor.add(Calendar.DAY_OF_YEAR, settings.periodDays)
     }
     return result
 }
@@ -82,12 +89,14 @@ private fun predictionsAround(lastVisitMillis: Long?, from: Long, to: Long): Lis
 fun CalendarScreen(
     visits: List<Visit>,
     weather: Map<String, HourWeather>,
+    settings: AppSettings,
+    now: Long,
     onPlan: (Long) -> Unit
 ) {
     var monthShift by remember { mutableIntStateOf(0) }
-    val today = remember { startOfDay(System.currentTimeMillis()) }
+    val today = remember(now) { startOfDay(now) }
 
-    val monthStart = remember(monthShift) {
+    val monthStart = remember(monthShift, today) {
         Calendar.getInstance().apply {
             timeInMillis = today
             set(Calendar.DAY_OF_MONTH, 1)
@@ -114,10 +123,10 @@ fun CalendarScreen(
         visits.groupBy { dayKey(calendarOf(it.dateMillis)) }
     }
     val lastVisit = visits.maxByOrNull { it.dateMillis }?.dateMillis
-    val predictions = remember(lastVisit, gridStart, visits) {
+    val predictions = remember(lastVisit, gridStart, gridEnd, visits, settings, now) {
         // Прогнозы показываем только на будущие даты, в прошедших днях их быть не должно.
-        val from = maxOf(gridStart.timeInMillis, System.currentTimeMillis())
-        predictionsAround(lastVisit, from, gridEnd.timeInMillis)
+        val from = maxOf(gridStart.timeInMillis, now)
+        predictionsAround(lastVisit, from, gridEnd.timeInMillis, settings, now)
             .associateBy { dayKey(calendarOf(it)) }
     }
 
@@ -191,6 +200,7 @@ fun CalendarScreen(
                                 inMonth = inMonth,
                                 isToday = isToday,
                                 visit = visit,
+                                planned = visit != null && visit.dateMillis > now,
                                 predicted = predicted,
                                 forecast = forecast,
                                 onPlan = onPlan,
@@ -202,28 +212,49 @@ fun CalendarScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Legend(color = MaterialTheme.colorScheme.primary, filled = true, text = "Был поход")
-            Legend(color = MaterialTheme.colorScheme.tertiary, filled = false, text = "Прогноз")
-            Legend(
-                color = if (isSystemInDarkTheme()) Color(0xFFFF6B6B) else Color(0xFFD32F2F),
-                filled = false,
-                text = "Сегодня"
-            )
+        val todayColor = if (isSystemInDarkTheme()) Color(0xFFFF6B6B) else Color(0xFFD32F2F)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Legend(
+                    color = MaterialTheme.colorScheme.primary,
+                    filled = true,
+                    text = "Был поход"
+                )
+                Legend(
+                    color = MaterialTheme.colorScheme.secondary,
+                    filled = true,
+                    text = "Запланирован"
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Legend(color = MaterialTheme.colorScheme.tertiary, filled = false, text = "Прогноз")
+                Legend(color = todayColor, filled = false, text = "Сегодня")
+            }
         }
 
         Text(
-            "Прогноз строится по вашему расписанию: раз в две недели, вторник, 19:30. " +
+            "Прогноз строится по вашему расписанию: ${periodPhrase(settings.periodDays)}, " +
+                "${weekdayName(settings.weekday)}, ${formatClock(settings.hour, settings.minute)}. " +
                 "Нажмите на день прогноза, чтобы записать поход.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        UpcomingPredictions(visits = visits, weather = weather, onPlan = onPlan)
+        UpcomingPredictions(
+            visits = visits,
+            weather = weather,
+            settings = settings,
+            now = now,
+            onPlan = onPlan
+        )
         Spacer(modifier = Modifier.height(4.dp))
     }
 }
@@ -234,6 +265,7 @@ private fun DayCell(
     inMonth: Boolean,
     isToday: Boolean,
     visit: Visit?,
+    planned: Boolean,
     predicted: Long?,
     forecast: HourWeather?,
     onPlan: (Long) -> Unit,
@@ -245,7 +277,7 @@ private fun DayCell(
         .height(54.dp)
         .padding(2.dp)
     val dayColor = when {
-        visit != null -> colors.onPrimary
+        visit != null -> if (planned) colors.onSecondary else colors.onPrimary
         predicted != null -> colors.tertiary
         isToday -> todayColor
         inMonth -> colors.onSurface
@@ -259,7 +291,9 @@ private fun DayCell(
                 .clip(CircleShape)
                 .then(
                     when {
-                        visit != null -> Modifier.background(colors.primary)
+                        visit != null -> Modifier.background(
+                            if (planned) colors.secondary else colors.primary
+                        )
                         predicted != null -> Modifier
                             .border(1.5.dp, colors.tertiary, CircleShape)
                             .clickable { onPlan(predicted) }
@@ -283,7 +317,11 @@ private fun DayCell(
                     maxLines = 1,
                     softWrap = false,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    color = if (visit != null) colors.onPrimary.copy(alpha = 0.9f) else colors.tertiary
+                    color = if (visit != null) {
+                        (if (planned) colors.onSecondary else colors.onPrimary).copy(alpha = 0.9f)
+                    } else {
+                        colors.tertiary
+                    }
                 )
             }
         }
@@ -323,22 +361,27 @@ private fun Legend(
 private fun UpcomingPredictions(
     visits: List<Visit>,
     weather: Map<String, HourWeather>,
+    settings: AppSettings,
+    now: Long,
     onPlan: (Long) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val lastVisit = visits.maxByOrNull { it.dateMillis }?.dateMillis
-    val now = System.currentTimeMillis()
-    val upcoming = remember(lastVisit, visits) {
+    val upcoming = remember(lastVisit, visits, settings, now) {
         var anchor = calendarOf(
-            if (lastVisit != null) nearestTuesday1930(lastVisit + 14 * DAY_MILLIS) else nextTuesday1930()
+            if (lastVisit != null) {
+                nearestOnSchedule(lastVisit + settings.periodDays * DAY_MILLIS, settings)
+            } else {
+                nextOnSchedule(now, settings)
+            }
         )
         while (anchor.timeInMillis <= now) {
-            anchor.add(Calendar.DAY_OF_YEAR, 14)
+            anchor.add(Calendar.DAY_OF_YEAR, settings.periodDays)
         }
         val list = mutableListOf<Long>()
         repeat(3) {
             list.add(anchor.timeInMillis)
-            anchor.add(Calendar.DAY_OF_YEAR, 14)
+            anchor.add(Calendar.DAY_OF_YEAR, settings.periodDays)
         }
         list
     }

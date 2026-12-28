@@ -47,13 +47,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import ru.klementev.hairlog.data.AppSettings
 import ru.klementev.hairlog.data.Visit
 import java.util.Calendar
-
-private val PRICE_ALONE = 600
-private val PRICE_WITH_SON = 1100
-private const val DEFAULT_SALON = "Мария"
-private const val DEFAULT_ADDRESS = "ул. Маршала Чуйкова д.32, кв.117, 1 этаж."
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -61,36 +57,47 @@ fun VisitEditor(
     initial: Visit?,
     template: Visit?,
     presetDate: Long? = null,
+    settings: AppSettings,
     onDismiss: () -> Unit,
     onSave: (Visit) -> Unit,
     onDelete: (() -> Unit)?
 ) {
     val context = LocalContext.current
-    val startPrice = initial?.price ?: PRICE_WITH_SON
+    val startPrice = initial?.price ?: if (initial?.withChild == false) {
+        settings.priceAlone
+    } else {
+        settings.priceWithSon
+    }
+    val leadMinutes = settings.reminderLeadMinutes
+    val clock = formatClock(settings.hour, settings.minute)
 
     var dateMillis by remember {
-        mutableStateOf(initial?.dateMillis ?: presetDate ?: nextTuesday1930())
+        mutableStateOf(
+            initial?.dateMillis
+                ?: presetDate
+                ?: nextOnSchedule(System.currentTimeMillis(), settings)
+        )
     }
     var withChild by remember { mutableStateOf(initial?.withChild ?: true) }
     var salon by remember {
         mutableStateOf(
             initial?.salon?.takeIf { it.isNotBlank() }
                 ?: template?.salon?.takeIf { it.isNotBlank() }
-                ?: DEFAULT_SALON
+                ?: settings.salon
         )
     }
     var address by remember {
         mutableStateOf(
             initial?.address?.takeIf { it.isNotBlank() }
                 ?: template?.address?.takeIf { it.isNotBlank() }
-                ?: DEFAULT_ADDRESS
+                ?: settings.address
         )
     }
     var service by remember {
         mutableStateOf(
             initial?.service?.takeIf { it.isNotBlank() }
                 ?: template?.service?.takeIf { it.isNotBlank() }
-                ?: "Стрижка"
+                ?: settings.service
         )
     }
     var price by remember { mutableStateOf(startPrice.toString()) }
@@ -147,7 +154,7 @@ fun VisitEditor(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            "Обычно вы ходите по вторникам в 19:30",
+                            "Обычно вы ходите по ${weekdayDative(settings.weekday)} в $clock",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -158,8 +165,10 @@ fun VisitEditor(
                                 Text("Изменить дату и время")
                             }
                             if (initial == null) {
-                                TextButton(onClick = { dateMillis = nextTuesday1930() }) {
-                                    Text("Ближайший вторник")
+                                TextButton(onClick = {
+                                    dateMillis = nextOnSchedule(System.currentTimeMillis(), settings)
+                                }) {
+                                    Text("По расписанию")
                                 }
                             }
                         }
@@ -172,21 +181,26 @@ fun VisitEditor(
                                 selected = !withChild,
                                 onClick = {
                                     withChild = false
-                                    price = PRICE_ALONE.toString()
+                                    price = settings.priceAlone.toString()
                                 },
-                                label = { Text("Один · 600 ₽") }
+                                label = { Text("Один · ${formatMoney(settings.priceAlone)}") }
                             )
                             FilterChip(
                                 selected = withChild,
                                 onClick = {
                                     withChild = true
-                                    price = PRICE_WITH_SON.toString()
+                                    price = settings.priceWithSon.toString()
                                 },
-                                label = { Text("С сыном · 1 100 ₽") }
+                                label = { Text("С сыном · ${formatMoney(settings.priceWithSon)}") }
                             )
                         }
+                        val sonPrice = settings.priceWithSon - settings.priceAlone
                         Text(
-                            "Стрижка себе 600 ₽, сыну 500 ₽. Вместе 1 100 ₽.",
+                            if (settings.priceAlone > 0 && sonPrice > 0) {
+                                "Стрижка себе ${formatMoney(settings.priceAlone)}, сыну ${formatMoney(sonPrice)}. Вместе ${formatMoney(settings.priceWithSon)}."
+                            } else {
+                                "Цены можно изменить в настройках."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -251,10 +265,10 @@ fun VisitEditor(
                     Block {
                         SectionLabel("Напоминание")
                         Text(
-                            "За час до стрижки",
+                            "За ${leadText(leadMinutes)} до стрижки",
                             style = MaterialTheme.typography.bodyLarge
                         )
-                        val at = dateMillis - HOUR_MILLIS
+                        val at = dateMillis - leadMinutes * 60_000L
                         if (at > System.currentTimeMillis()) {
                             Text(
                                 "Уведомление придёт ${formatDate(at)} в ${formatTime(at)}",
@@ -296,7 +310,7 @@ fun VisitEditor(
                                     service = service.trim(),
                                     price = price.toIntOrNull() ?: 0,
                                     tip = tip.toIntOrNull() ?: 0,
-                                    reminderMillis = dateMillis - HOUR_MILLIS,
+                                    reminderMillis = dateMillis - leadMinutes * 60_000L,
                                     withChild = withChild
                                 )
                                 if (visit.dateMillis == 0L) {

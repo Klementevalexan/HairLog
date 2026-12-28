@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.Icon
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import ru.klementev.hairlog.data.AppSettings
 import ru.klementev.hairlog.data.HourWeather
 import ru.klementev.hairlog.data.Visit
 import kotlin.math.roundToInt
@@ -45,12 +46,17 @@ import kotlin.math.roundToInt
 fun VisitList(
     visits: List<Visit>,
     weather: Map<String, HourWeather>,
+    settings: AppSettings,
+    now: Long,
     onOpen: (Visit) -> Unit,
     onPlan: (Long) -> Unit,
     onDelete: (Visit) -> Unit
 ) {
     val last = visits.maxByOrNull { it.dateMillis }
-    val next = predictedNextVisit(last?.dateMillis)
+    val next = predictedNextVisit(last?.dateMillis, settings)
+    val planned = visits.filter { it.dateMillis > now }.sortedBy { it.dateMillis }
+    val completed = visits.filter { it.dateMillis <= now }.sortedByDescending { it.dateMillis }
+    val lead = leadText(settings.reminderLeadMinutes)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -58,21 +64,119 @@ fun VisitList(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            NextVisitCard(
-                nextMillis = next,
-                forecast = weatherAt(weather, next),
-                onPlan = onPlan
-            )
+            if (planned.isNotEmpty()) {
+                val visit = planned.first()
+                PlannedVisitCard(
+                    visit = visit,
+                    forecast = weatherAt(weather, visit.dateMillis),
+                    lead = lead,
+                    onOpen = onOpen
+                )
+            } else {
+                NextVisitCard(
+                    nextMillis = next,
+                    forecast = weatherAt(weather, next),
+                    lead = lead,
+                    onPlan = onPlan
+                )
+            }
         }
 
         if (visits.isEmpty()) {
             item { EmptyHint() }
         } else {
-            item { Totals(visits) }
-            items(visits, key = { it.id }) { visit ->
-                SwipeToReveal(onDelete = { onDelete(visit) }) {
-                    VisitCard(visit, forecast = weatherAt(weather, visit.dateMillis), onOpen)
+            item { Totals(completed = completed, planned = planned) }
+            if (planned.isNotEmpty()) {
+                item { SectionHeader("ЗАПЛАНИРОВАНО") }
+                items(planned, key = { it.id }) { visit ->
+                    SwipeToReveal(onDelete = { onDelete(visit) }) {
+                        VisitCard(
+                            visit = visit,
+                            planned = true,
+                            forecast = weatherAt(weather, visit.dateMillis),
+                            onOpen = onOpen
+                        )
+                    }
                 }
+            }
+            if (completed.isNotEmpty()) {
+                if (planned.isNotEmpty()) {
+                    item { SectionHeader("ИСТОРИЯ") }
+                }
+                items(completed, key = { it.id }) { visit ->
+                    SwipeToReveal(onDelete = { onDelete(visit) }) {
+                        VisitCard(
+                            visit = visit,
+                            planned = false,
+                            forecast = weatherAt(weather, visit.dateMillis),
+                            onOpen = onOpen
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlannedVisitCard(
+    visit: Visit,
+    forecast: HourWeather?,
+    lead: String,
+    onOpen: (Visit) -> Unit
+) {
+    val onCard = onMintCard()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpen(visit) },
+        shape = MaterialTheme.shapes.large,
+        color = Color.Transparent
+    ) {
+        Box(
+            modifier = Modifier
+                .background(Brush.linearGradient(mintCardGradient()))
+                .padding(20.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "ЗАПЛАНИРОВАННАЯ СТРИЖКА",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onCard.copy(alpha = 0.85f)
+                )
+                Text(
+                    "${formatWeekdayDate(visit.dateMillis).replaceFirstChar { it.uppercase() }}, " +
+                        formatTime(visit.dateMillis),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = onCard
+                )
+                Text(
+                    "${whenText(visit.dateMillis)} · напомню за $lead",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = onCard.copy(alpha = 0.9f)
+                )
+                if (forecast != null) {
+                    Text(
+                        "Погода на ${formatTime(visit.dateMillis)}: ${forecast.cardText()}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = onCard.copy(alpha = 0.9f)
+                    )
+                }
+                val place = listOf(visit.salon, visit.address)
+                    .filter { it.isNotBlank() }
+                    .joinToString(", ")
+                if (place.isNotBlank()) {
+                    Text(
+                        place,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onCard.copy(alpha = 0.75f)
+                    )
+                }
+                Text(
+                    "Нажмите, чтобы изменить или удалить запись.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = onCard.copy(alpha = 0.75f)
+                )
             }
         }
     }
@@ -82,6 +186,7 @@ fun VisitList(
 private fun NextVisitCard(
     nextMillis: Long,
     forecast: HourWeather?,
+    lead: String,
     onPlan: (Long) -> Unit
 ) {
     val onCard = onMintCard()
@@ -110,7 +215,7 @@ private fun NextVisitCard(
                     color = onCard
                 )
                 Text(
-                    "${whenText(nextMillis)} · напомню за час",
+                    "${whenText(nextMillis)} · напомню за $lead",
                     style = MaterialTheme.typography.bodyMedium,
                     color = onCard.copy(alpha = 0.9f)
                 )
@@ -193,30 +298,66 @@ private fun SwipeToReveal(onDelete: () -> Unit, content: @Composable () -> Unit)
                         }
                     )
                 }
-        )         {
+        ) {
             content()
         }
     }
 }
 
 @Composable
-private fun Totals(visits: List<Visit>) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Tile(
-            label = "Походов",
-            value = visits.size.toString(),
-            background = MaterialTheme.colorScheme.primaryContainer,
-            content = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.weight(1f)
-        )
-        Tile(
-            label = "Потрачено",
-            value = formatMoney(visits.sumOf { it.total }),
-            background = MaterialTheme.colorScheme.secondaryContainer,
-            content = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.weight(1f)
-        )
+private fun Totals(completed: List<Visit>, planned: List<Visit>) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Tile(
+                label = "Походов",
+                value = completed.size.toString(),
+                background = MaterialTheme.colorScheme.primaryContainer,
+                content = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+            Tile(
+                label = "Потрачено",
+                value = formatMoney(completed.sumOf { it.total }),
+                background = MaterialTheme.colorScheme.secondaryContainer,
+                content = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (planned.isNotEmpty()) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "В плане: ${pluralVisits(planned.size)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                    )
+                    Text(
+                        formatMoney(planned.sumOf { it.total }),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+    )
 }
 
 @Composable
@@ -261,13 +402,21 @@ private fun EmptyHint() {
 }
 
 @Composable
-private fun VisitCard(visit: Visit, forecast: HourWeather?, onOpen: (Visit) -> Unit) {
+private fun VisitCard(
+    visit: Visit,
+    planned: Boolean,
+    forecast: HourWeather?,
+    onOpen: (Visit) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val boxBackground = if (planned) colors.secondaryContainer else colors.primaryContainer
+    val boxContent = if (planned) colors.onSecondaryContainer else colors.onPrimaryContainer
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onOpen(visit) },
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
+        color = colors.surface,
         tonalElevation = 1.dp
     ) {
         Row(
@@ -277,22 +426,19 @@ private fun VisitCard(visit: Visit, forecast: HourWeather?, onOpen: (Visit) -> U
         ) {
             Column(
                 modifier = Modifier
-                    .background(
-                        MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(16.dp)
-                    )
+                    .background(boxBackground, RoundedCornerShape(16.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     formatShortDay(visit.dateMillis),
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    color = boxContent
                 )
                 Text(
                     formatShortMonth(visit.dateMillis),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                    color = boxContent.copy(alpha = 0.7f)
                 )
             }
 
@@ -300,6 +446,13 @@ private fun VisitCard(visit: Visit, forecast: HourWeather?, onOpen: (Visit) -> U
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (planned) {
+                    Text(
+                        "ЗАПЛАНИРОВАН",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.secondary
+                    )
+                }
                 val title = if (visit.service.isNotBlank()) visit.service else "Стрижка"
                 Text(
                     if (visit.withChild) "$title · с сыном" else title,
@@ -312,19 +465,19 @@ private fun VisitCard(visit: Visit, forecast: HourWeather?, onOpen: (Visit) -> U
                     Text(
                         place,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = colors.onSurfaceVariant
                     )
                 }
                 Text(
                     formatTime(visit.dateMillis) + if (visit.tip > 0) " · чаевые ${formatMoney(visit.tip)}" else "",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.onSurfaceVariant
                 )
                 if (forecast != null) {
                     Text(
                         forecast.cardText(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = colors.primary
                     )
                 }
             }
@@ -332,7 +485,7 @@ private fun VisitCard(visit: Visit, forecast: HourWeather?, onOpen: (Visit) -> U
             Text(
                 formatMoney(visit.total),
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.secondary
+                color = if (planned) colors.onSurfaceVariant else colors.secondary
             )
         }
     }

@@ -7,9 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import ru.klementev.hairlog.data.AppSettings
 import ru.klementev.hairlog.data.HourWeather
+import ru.klementev.hairlog.data.SettingsStore
+import ru.klementev.hairlog.data.Visit
 import ru.klementev.hairlog.data.VisitRepository
-import ru.klementev.hairlog.ui.HOUR_MILLIS
 import ru.klementev.hairlog.ui.cardText
 import ru.klementev.hairlog.ui.formatTime
 import ru.klementev.hairlog.ui.weatherAt
@@ -23,13 +25,12 @@ object ReminderScheduler {
     fun createChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Напоминание о стрижке",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Напоминание о стрижке за час до похода"
+            description = "Напоминание о стрижке перед походом"
         }
         manager.createNotificationChannel(channel)
     }
@@ -50,32 +51,58 @@ object ReminderScheduler {
         manager.cancel(pendingIntent(context, visitId, ""))
     }
 
-    /** Напоминание всегда приходит за час до стрижки. */
-    fun reminderAt(dateMillis: Long): Long = dateMillis - HOUR_MILLIS
+    fun reminderAt(dateMillis: Long, leadMinutes: Int): Long =
+        dateMillis - leadMinutes * 60_000L
 
-    fun reminderText(dateMillis: Long, weather: HourWeather? = null): String {
-        val base = "Через час стрижка в ${formatTime(dateMillis)}"
+    fun reminderText(
+        dateMillis: Long,
+        weather: HourWeather? = null,
+        leadMinutes: Int = 60
+    ): String {
+        val base = when (leadMinutes) {
+            60 -> "Через час стрижка в ${formatTime(dateMillis)}"
+            1440 -> "Завтра стрижка в ${formatTime(dateMillis)}"
+            else -> "Скоро стрижка в ${formatTime(dateMillis)}"
+        }
         return if (weather == null) base else "$base. Погода: ${weather.cardText()}"
+    }
+
+    /** Ставит (или снимает) напоминание для одной записи с учётом настроек. */
+    fun scheduleVisit(
+        context: Context,
+        visit: Visit,
+        settings: AppSettings,
+        weather: Map<String, HourWeather>
+    ) {
+        val id = visit.id.toInt()
+        cancel(context, id)
+        val at = reminderAt(visit.dateMillis, settings.reminderLeadMinutes)
+        if (at <= System.currentTimeMillis()) return
+        val forecast = if (settings.weatherEnabled && settings.weatherInReminder) {
+            weatherAt(weather, visit.dateMillis)
+        } else {
+            null
+        }
+        schedule(
+            context,
+            id,
+            at,
+            reminderText(visit.dateMillis, forecast, settings.reminderLeadMinutes)
+        )
     }
 
     /** Заново ставит все будущие напоминания по записям из базы. */
     fun rescheduleAll(context: Context) {
-        val now = System.currentTimeMillis()
+        val settings = SettingsStore.load(context)
         val repository = VisitRepository(context)
         val visits = repository.all()
-        val weather = repository.weatherAll()
+        val weather = if (settings.weatherEnabled && settings.weatherInReminder) {
+            repository.weatherAll()
+        } else {
+            emptyMap()
+        }
         for (visit in visits) {
-            val id = visit.id.toInt()
-            cancel(context, id)
-            val at = reminderAt(visit.dateMillis)
-            if (at > now) {
-                schedule(
-                    context,
-                    id,
-                    at,
-                    reminderText(visit.dateMillis, weatherAt(weather, visit.dateMillis))
-                )
-            }
+            scheduleVisit(context, visit, settings, weather)
         }
     }
 

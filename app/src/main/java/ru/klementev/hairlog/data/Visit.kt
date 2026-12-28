@@ -2,7 +2,7 @@ package ru.klementev.hairlog.data
 
 /**
  * Один поход к парикмахеру.
- * price и tip в рублях, reminderMillis — когда напомнить, всегда за час до похода.
+ * price и tip в рублях, reminderMillis — когда напомнить.
  * withChild — поход вместе с сыном.
  */
 data class Visit(
@@ -18,3 +18,6 @@ data class Visit(
 ) {
     val total: Int get() = price + tip
 }
+
+/** Поход в будущем считается запланированным, остальные — состоявшимися. */
+fun Visit.isPlanned(now: Long = System.currentTimeMillis()): Boolean = dateMillis > now

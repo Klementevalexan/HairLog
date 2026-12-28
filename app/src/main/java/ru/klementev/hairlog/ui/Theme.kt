@@ -9,10 +9,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.klementev.hairlog.data.AppSettings
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF0F766E),
@@ -62,12 +64,16 @@ private val MintCardLight = listOf(Color(0xFFC9F7EA), Color(0xFF7FE8D2))
 private val MintCardDark = listOf(Color(0xFF0D3B35), Color(0xFF1D6A5F))
 
 @Composable
+fun isAppInDarkTheme(): Boolean =
+    MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+@Composable
 fun mintCardGradient(): List<Color> =
-    if (isSystemInDarkTheme()) MintCardDark else MintCardLight
+    if (isAppInDarkTheme()) MintCardDark else MintCardLight
 
 @Composable
 fun onMintCard(): Color =
-    if (isSystemInDarkTheme()) Color(0xFFE4FFF8) else Color(0xFF07332C)
+    if (isAppInDarkTheme()) Color(0xFFE4FFF8) else Color(0xFF07332C)
 
 private val AppTypography = Typography(
     headlineMedium = TextStyle(
@@ -115,9 +121,17 @@ private val AppShapes = Shapes(
 )
 
 @Composable
-fun HairLogTheme(content: @Composable () -> Unit) {
+fun HairLogTheme(
+    themeMode: String = AppSettings.THEME_SYSTEM,
+    content: @Composable () -> Unit
+) {
+    val dark = when (themeMode) {
+        AppSettings.THEME_LIGHT -> false
+        AppSettings.THEME_DARK -> true
+        else -> isSystemInDarkTheme()
+    }
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        colorScheme = if (dark) DarkColors else LightColors,
         typography = AppTypography,
         shapes = AppShapes,
         content = content

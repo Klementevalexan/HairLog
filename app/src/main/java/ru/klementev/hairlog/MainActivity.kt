@@ -30,7 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -39,6 +41,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,25 +56,30 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.klementev.hairlog.data.HourWeather
+import ru.klementev.hairlog.data.SettingsStore
 import ru.klementev.hairlog.data.Visit
 import ru.klementev.hairlog.data.VisitRepository
 import ru.klementev.hairlog.reminder.ReminderScheduler
 import ru.klementev.hairlog.ui.CalendarScreen
-import ru.klementev.hairlog.ui.HairLogTheme
 import ru.klementev.hairlog.ui.HOUR_MILLIS
+import ru.klementev.hairlog.ui.HairLogTheme
+import ru.klementev.hairlog.ui.SettingsScreen
 import ru.klementev.hairlog.ui.StatisticsScreen
 import ru.klementev.hairlog.ui.VisitEditor
 import ru.klementev.hairlog.ui.VisitList
-import ru.klementev.hairlog.ui.weatherAt
 import ru.klementev.hairlog.weather.LocationHelper
 import ru.klementev.hairlog.weather.WeatherApi
 
@@ -91,12 +99,14 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            HairLogTheme {
-                AppRoot()
-            }
+            AppRoot()
         }
     }
 }
+
+private fun hasLocationPermission(context: android.content.Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -104,23 +114,33 @@ private fun AppRoot() {
     val context = LocalContext.current
     val repository = remember { VisitRepository(context) }
 
+    var settings by remember { mutableStateOf(SettingsStore.load(context)) }
     var visits by remember { mutableStateOf<List<Visit>>(emptyList()) }
     var weather by remember { mutableStateOf<Map<String, HourWeather>>(emptyMap()) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val pagerState = rememberPagerState(pageCount = { TABS.size })
     val scope = rememberCoroutineScope()
     var editorOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Visit?>(null) }
     var presetDate by remember { mutableStateOf<Long?>(null) }
+    var settingsOpen by remember { mutableStateOf(false) }
 
-    var locationAllowed by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
+    var locationAllowed by remember { mutableStateOf(hasLocationPermission(context)) }
     val locationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted -> locationAllowed = granted }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                locationAllowed = hasLocationPermission(context)
+                now = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun reload() {
         visits = repository.all()
@@ -142,16 +162,23 @@ private fun AppRoot() {
     LaunchedEffect(Unit) { reload() }
 
     LaunchedEffect(Unit) {
-        if (!locationAllowed) {
+        while (true) {
+            delay(30_000)
+            now = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (settings.weatherEnabled && !locationAllowed) {
             locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
     }
 
     val weatherUpdatedAt = weather.values.maxOfOrNull { it.updatedAt } ?: 0L
-    LaunchedEffect(locationAllowed, visits.size, weatherUpdatedAt) {
-        if (!locationAllowed) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        if (weather.isNotEmpty() && now - weatherUpdatedAt < HOUR_MILLIS) return@LaunchedEffect
+    LaunchedEffect(locationAllowed, visits.size, weatherUpdatedAt, settings.weatherEnabled) {
+        if (!settings.weatherEnabled || !locationAllowed) return@LaunchedEffect
+        val current = System.currentTimeMillis()
+        if (weather.isNotEmpty() && current - weatherUpdatedAt < HOUR_MILLIS) return@LaunchedEffect
         val rows = withContext(Dispatchers.IO) {
             val coords = LocationHelper.getLocation(context) ?: return@withContext null
             runCatching { WeatherApi.fetch(coords.first, coords.second) }.getOrNull()
@@ -163,93 +190,114 @@ private fun AppRoot() {
         }
     }
 
-    Scaffold(
-        topBar = {
-            AppHeader(
-                page = pagerState.currentPage,
-                onTab = { index -> scope.launch { pagerState.animateScrollToPage(index) } }
-            )
+    val shownWeather = if (settings.weatherEnabled) weather else emptyMap()
 
-        },
-        floatingActionButton = {
-            if (pagerState.currentPage != 1) {
-                RecordButton(onClick = { openNew(null) })
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                beyondBoundsPageCount = 1
-            ) { page ->
-                when (page) {
-                    0 -> VisitList(
-                        visits = visits,
-                        weather = weather,
-                        onOpen = { visit ->
-                            editing = visit
-                            presetDate = null
-                            editorOpen = true
-                        },
-                        onPlan = { millis -> openNew(millis) },
-                        onDelete = { visit -> removeVisit(visit) }
-                    )
-
-                    1 -> StatisticsScreen(visits = visits)
-
-                    else -> CalendarScreen(
-                        visits = visits,
-                        weather = weather,
-                        onPlan = { millis -> openNew(millis) }
-                    )
-                }
-            }
-        }
-    }
-
-    if (editorOpen) {
-        VisitEditor(
-            initial = editing,
-            template = visits.firstOrNull(),
-            presetDate = presetDate,
-            onDismiss = { editorOpen = false },
-            onSave = { visit ->
-                val id = if (visit.id == 0L) {
-                    repository.insert(visit)
-                } else {
-                    repository.update(visit)
-                    visit.id
-                }
-                ReminderScheduler.cancel(context, id.toInt())
-                val at = visit.dateMillis - HOUR_MILLIS
-                if (at > System.currentTimeMillis()) {
-                    val freshWeather = repository.weatherAll()
-                    ReminderScheduler.schedule(
-                        context,
-                        id.toInt(),
-                        at,
-                        ReminderScheduler.reminderText(
-                            visit.dateMillis,
-                            weatherAt(freshWeather, visit.dateMillis)
-                        )
-                    )
-                }
-                reload()
-                editorOpen = false
+    HairLogTheme(themeMode = settings.themeMode) {
+        Scaffold(
+            topBar = {
+                AppHeader(
+                    page = pagerState.currentPage,
+                    onTab = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+                    onSettings = { settingsOpen = true }
+                )
             },
-            onDelete = {
-                val current = editing
-                if (current != null) {
-                    removeVisit(current)
+            floatingActionButton = {
+                if (pagerState.currentPage != 1) {
+                    RecordButton(onClick = { openNew(null) })
                 }
-                editorOpen = false
             }
-        )
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondBoundsPageCount = 1
+                ) { page ->
+                    when (page) {
+                        0 -> VisitList(
+                            visits = visits,
+                            weather = shownWeather,
+                            settings = settings,
+                            now = now,
+                            onOpen = { visit ->
+                                editing = visit
+                                presetDate = null
+                                editorOpen = true
+                            },
+                            onPlan = { millis -> openNew(millis) },
+                            onDelete = { visit -> removeVisit(visit) }
+                        )
+
+                        1 -> StatisticsScreen(
+                            visits = visits,
+                            settings = settings,
+                            now = now
+                        )
+
+                        else -> CalendarScreen(
+                            visits = visits,
+                            weather = shownWeather,
+                            settings = settings,
+                            now = now,
+                            onPlan = { millis -> openNew(millis) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (editorOpen) {
+            VisitEditor(
+                initial = editing,
+                template = visits.firstOrNull(),
+                presetDate = presetDate,
+                settings = settings,
+                onDismiss = { editorOpen = false },
+                onSave = { visit ->
+                    val id = if (visit.id == 0L) {
+                        repository.insert(visit)
+                    } else {
+                        repository.update(visit)
+                        visit.id
+                    }
+                    val freshWeather = repository.weatherAll()
+                    ReminderScheduler.scheduleVisit(
+                        context,
+                        visit.copy(id = id),
+                        settings,
+                        freshWeather
+                    )
+                    reload()
+                    editorOpen = false
+                },
+                onDelete = {
+                    val current = editing
+                    if (current != null) {
+                        removeVisit(current)
+                    }
+                    editorOpen = false
+                }
+            )
+        }
+
+        if (settingsOpen) {
+            SettingsScreen(
+                settings = settings,
+                onDismiss = { settingsOpen = false },
+                onSave = { updated ->
+                    SettingsStore.save(context, updated)
+                    settings = updated
+                    settingsOpen = false
+                    ReminderScheduler.rescheduleAll(context)
+                    now = System.currentTimeMillis()
+                    locationAllowed = hasLocationPermission(context)
+                }
+            )
+        }
     }
 }
 
@@ -295,14 +343,14 @@ private fun RecordButton(onClick: () -> Unit) {
 }
 
 @Composable
-private fun AppHeader(page: Int, onTab: (Int) -> Unit) {
+private fun AppHeader(page: Int, onTab: (Int) -> Unit, onSettings: () -> Unit) {
     val headerFg = Color.White
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(
-                androidx.compose.foundation.shape.RoundedCornerShape(
+                RoundedCornerShape(
                     bottomStart = 28.dp,
                     bottomEnd = 28.dp
                 )
@@ -348,8 +396,17 @@ private fun AppHeader(page: Int, onTab: (Int) -> Unit) {
                     "Журнал стрижек",
                     style = MaterialTheme.typography.headlineMedium,
                     color = headerFg,
-                    modifier = Modifier.padding(start = 14.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 14.dp)
                 )
+                IconButton(onClick = onSettings) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Настройки",
+                        tint = headerFg
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(10.dp))
             TabRow(
